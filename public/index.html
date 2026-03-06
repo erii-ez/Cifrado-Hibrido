@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cifrado Híbrido — RSA + AES</title>
+</head>
+<body>
+<style>
+
+  textarea#messageInput{
+    width: 500px;
+  }
+
+</style>
+
+<div class="card">
+  <h1>Cifrado Híbrido</h1>
+  <p class="subtitle">Cifrado híbrido: AES-256-CBC + RSA-OAEP</p>
+
+  <label style="font-size:.85rem;color:#fc2424;margin-bottom:.35rem;display:block;">Mensaje original:</label>
+  <textarea id="messageInput" placeholder="Escribe tu mensaje secreto aquí…"></textarea>
+  <button id="sendBtn">Enviar Mensaje Cifrado</button>
+  <div id="status"></div>
+  <div id="steps" class="steps"></div>
+
+  <div id="interceptedSection" style="display:none; margin-top:1.25rem;">
+    <h2 style="font-size:1rem;color:#ff9800;margin-bottom:.5rem;">Petición HTTP</h2>
+    <div id="interceptedPayload" style="background:#353535;border:1px solid #333;border-radius:8px;padding:.75rem;font-family:'Cascadia Code','Fira Code',monospace;font-size:.7rem;color:#4fc3f7;word-break:break-all;max-height:300px;overflow-y:auto;line-height:1.5;"></div>
+  </div>
+
+  <div id="decryptedSection" style="display:none; margin-top:1rem;">
+    <h2 style="font-size:1rem;color:#4caf50;margin-bottom:.5rem;">Mensaje Descifrado por el Servidor</h2>
+    <div id="decryptedResult" style="background:#232423;border:1px solid #265e2e;border-radius:8px;padding:.75rem;font-size:.95rem;color:#81c784;"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const API_BASE        = window.location.origin;
+  const btnSend         = document.getElementById("sendBtn");
+  const txtMsg          = document.getElementById("messageInput");
+  const divStatus       = document.getElementById("status");
+  const divSteps        = document.getElementById("steps");
+  const divIntercepted  = document.getElementById("interceptedSection");
+  const divPayload      = document.getElementById("interceptedPayload");
+  const divDecSection   = document.getElementById("decryptedSection");
+  const divDecResult    = document.getElementById("decryptedResult");
+
+  function buf2b64(buffer) {
+    return btoa(String.fromCharCode(...new Uint8Array(buffer)));
+  }
+
+  function pemToArrayBuffer(pem) {
+    const b64 = pem
+      .replace(/-----BEGIN PUBLIC KEY-----/, "")
+      .replace(/-----END PUBLIC KEY-----/, "")
+      .replace(/\s/g, "");
+    const binary = atob(b64);
+    const buf = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) buf[i] = binary.charCodeAt(i);
+    return buf.buffer;
+  }
+
+  function setStatus(text, type) {
+    divStatus.textContent = text;
+    divStatus.className = type;
+  }
+
+  btnSend.addEventListener("click", async () => {
+    const plaintext = txtMsg.value.trim();
+    if (!plaintext) { setStatus("Escribe un mensaje primero.", "error"); return; }
+
+    btnSend.disabled = true;
+    divSteps.innerHTML = "";
+    divIntercepted.style.display = "none";
+    divDecSection.style.display = "none";
+    setStatus("Cifrando y enviando…", "info");
+
+    try {
+      const res = await fetch(`${API_BASE}/api/public-key`);
+      const { publicKey: pem } = await res.json();
+
+      const rsaPublicKey = await window.crypto.subtle.importKey(
+        "spki",
+        pemToArrayBuffer(pem),
+        { name: "RSA-OAEP", hash: "SHA-256" },
+        false,
+        ["encrypt"]
+      );
+
+      const aesKey = await window.crypto.subtle.generateKey(
+        { name: "AES-CBC", length: 256 },
+        true,           
+        ["encrypt"]
+      );
+
+      const iv = window.crypto.getRandomValues(new Uint8Array(16));
+
+      const encoder = new TextEncoder();
+      const encryptedMessage = await window.crypto.subtle.encrypt(
+        { name: "AES-CBC", iv },
+        aesKey,
+        encoder.encode(plaintext)
+      );
+
+      const rawAesKey = await window.crypto.subtle.exportKey("raw", aesKey);
+      const encryptedKey = await window.crypto.subtle.encrypt(
+        { name: "RSA-OAEP" },
+        rsaPublicKey,
+        rawAesKey
+      );
+
+      const payload = {
+        encryptedMessage: buf2b64(encryptedMessage),
+        encryptedKey:     buf2b64(encryptedKey),
+        iv:               buf2b64(iv),
+      };
+
+      divIntercepted.style.display = "block";
+      divPayload.innerHTML =
+        `{<br />` +
+        `  <span style="color:#ce93d8;">"encryptedMessage"</span>: <span style="color:#aed581;">"${payload.encryptedMessage.substring(0,60)}…"</span>,<br />` +
+        `  <span style="color:#ce93d8;">"encryptedKey"</span>:     <span style="color:#aed581;">"${payload.encryptedKey.substring(0,60)}…"</span>,<br />` +
+        `  <span style="color:#ce93d8;">"iv"</span>:               <span style="color:#aed581;">"${payload.iv}"</span><br />` +
+        `}`;
+
+      const post = await fetch(`${API_BASE}/api/secure-message`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+
+      const result = await post.json();
+
+      if (post.ok) {
+        setStatus(result.message, "success");
+
+        divDecSection.style.display = "block";
+        divDecResult.textContent = '"' + (result.original || plaintext) + '"';
+      } else {
+        setStatus((result.error || "Error desconocido"), "error");
+      }
+    } catch (err) {
+      console.error(err);
+      setStatus("Error: " + err.message, "error");
+    } finally {
+      btnSend.disabled = false;
+    }
+  });
+})();
+</script>
+
+</body>
+</html>
